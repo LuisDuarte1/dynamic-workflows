@@ -1,26 +1,50 @@
-/**
- * Welcome to Cloudflare Workers! This is your first worker.
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your worker in action
- * - Run `npm run deploy` to publish your worker
- *
- * Bind resources to your worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/workers/
- */
+export { DynamicWorkflow } from './workflow';
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
 		const url = new URL(request.url);
-		switch (url.pathname) {
-			case '/message':
-				return new Response('Hello, World!');
-			case '/random':
-				return new Response(crypto.randomUUID());
-			default:
-				return new Response('Not Found', { status: 404 });
+
+		if (url.pathname === '/api/run' && request.method === 'POST') {
+			try {
+				const { script } = (await request.json()) as { script: string };
+
+				if (!script || typeof script !== 'string') {
+					return Response.json({ error: 'script is required' }, { status: 400 });
+				}
+
+				const instance = await env.WORKFLOW.create({
+					params: { script },
+				});
+
+				return Response.json({
+					instanceId: instance.id,
+					status: await instance.status(),
+				});
+			} catch (error) {
+				return Response.json(
+					{ error: error instanceof Error ? error.message : String(error) },
+					{ status: 500 }
+				);
+			}
 		}
+
+		if (url.pathname === '/api/status') {
+			const instanceId = url.searchParams.get('instanceId');
+			if (!instanceId) {
+				return Response.json({ error: 'instanceId query param is required' }, { status: 400 });
+			}
+
+			try {
+				const instance = await env.WORKFLOW.get(instanceId);
+				return Response.json(await instance.status());
+			} catch (error) {
+				return Response.json(
+					{ error: error instanceof Error ? error.message : String(error) },
+					{ status: 500 }
+				);
+			}
+		}
+
+		return new Response('Not Found', { status: 404 });
 	},
 } satisfies ExportedHandler<Env>;

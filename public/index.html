@@ -3,29 +3,288 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>Hello, World!</title>
+		<title>Dynamic Workflows</title>
+		<style>
+			* {
+				box-sizing: border-box;
+				margin: 0;
+				padding: 0;
+			}
+			body {
+				font-family: system-ui, -apple-system, sans-serif;
+				background: #0a0a0a;
+				color: #e0e0e0;
+				padding: 2rem;
+				max-width: 960px;
+				margin: 0 auto;
+			}
+			h1 {
+				font-size: 1.5rem;
+				margin-bottom: 0.25rem;
+				color: #fff;
+			}
+			.subtitle {
+				color: #888;
+				font-size: 0.875rem;
+				margin-bottom: 1.5rem;
+			}
+			label {
+				display: block;
+				font-size: 0.8rem;
+				color: #aaa;
+				margin-bottom: 0.375rem;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+			}
+			textarea {
+				width: 100%;
+				height: 320px;
+				background: #111;
+				color: #e8e8e8;
+				border: 1px solid #333;
+				border-radius: 6px;
+				padding: 1rem;
+				font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+				font-size: 0.85rem;
+				line-height: 1.5;
+				resize: vertical;
+				tab-size: 2;
+			}
+			textarea:focus {
+				outline: none;
+				border-color: #f48120;
+			}
+			.actions {
+				display: flex;
+				gap: 0.75rem;
+				margin-top: 1rem;
+				align-items: center;
+			}
+			button {
+				padding: 0.6rem 1.25rem;
+				border: none;
+				border-radius: 6px;
+				font-size: 0.875rem;
+				font-weight: 600;
+				cursor: pointer;
+				transition: opacity 0.15s;
+			}
+			button:hover {
+				opacity: 0.85;
+			}
+			button:disabled {
+				opacity: 0.4;
+				cursor: not-allowed;
+			}
+			#run-btn {
+				background: #f48120;
+				color: #fff;
+			}
+			#poll-btn {
+				background: #333;
+				color: #e0e0e0;
+			}
+			.instance-id {
+				font-size: 0.8rem;
+				color: #888;
+			}
+			.instance-id code {
+				color: #f48120;
+				background: #1a1a1a;
+				padding: 0.15rem 0.4rem;
+				border-radius: 3px;
+			}
+			#output {
+				margin-top: 1.5rem;
+				background: #111;
+				border: 1px solid #333;
+				border-radius: 6px;
+				padding: 1rem;
+				font-family: 'SF Mono', 'Fira Code', monospace;
+				font-size: 0.8rem;
+				line-height: 1.6;
+				white-space: pre-wrap;
+				word-break: break-word;
+				min-height: 60px;
+				display: none;
+			}
+			.status-badge {
+				display: inline-block;
+				padding: 0.15rem 0.5rem;
+				border-radius: 3px;
+				font-size: 0.75rem;
+				font-weight: 600;
+				text-transform: uppercase;
+			}
+			.status-running, .status-queued {
+				background: #1a3a5c;
+				color: #4da6ff;
+			}
+			.status-complete {
+				background: #1a3c1a;
+				color: #4dff4d;
+			}
+			.status-errored {
+				background: #3c1a1a;
+				color: #ff4d4d;
+			}
+			.status-waiting {
+				background: #3c3a1a;
+				color: #ffd84d;
+			}
+		</style>
 	</head>
 	<body>
-		<h1 id="heading"></h1>
-		<p>This page comes from a static asset stored at `public/index.html` as configured in `wrangler.jsonc`.</p>
-		<button id="button" type="button">Fetch a random UUID</button>
-		<output id="random" for="button"></output>
-		<script>
-			fetch('/message')
-				.then((resp) => resp.text())
-				.then((text) => {
-					const h1 = document.getElementById('heading');
-					h1.textContent = text;
-				});
+		<h1>Dynamic Workflows</h1>
+		<p class="subtitle">Write a WorkflowEntrypoint, run it as a Cloudflare Workflow via dynamic worker loading.</p>
 
-			const button = document.getElementById("button");
-			button.addEventListener("click", () => {
-				fetch('/random')
-					.then((resp) => resp.text())
-					.then((text) => {
-						const random = document.getElementById('random');
-						random.textContent = text;
+		<label for="editor">Script</label>
+		<textarea id="editor" spellcheck="false">import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export default class extends WorkerEntrypoint {
+  async run(event, step) {
+    const greeting = await step.do('say-hello', async () => {
+      return { message: 'Hello from a dynamic workflow!' };
+    });
+
+    await step.sleep('pause', '5 seconds');
+
+    const result = await step.do('compute', async () => {
+      return {
+        ...greeting,
+        timestamp: Date.now(),
+        computed: 42,
+      };
+    });
+
+    return result;
+  }
+}</textarea>
+
+		<div class="actions">
+			<button id="run-btn" type="button">Run Workflow</button>
+			<button id="poll-btn" type="button" disabled>Poll Status</button>
+			<span class="instance-id" id="instance-info"></span>
+		</div>
+
+		<div id="output"></div>
+
+		<script>
+			const editor = document.getElementById('editor');
+			const runBtn = document.getElementById('run-btn');
+			const pollBtn = document.getElementById('poll-btn');
+			const output = document.getElementById('output');
+			const instanceInfo = document.getElementById('instance-info');
+
+			let currentInstanceId = null;
+			let polling = null;
+
+			// Tab key support in textarea
+			editor.addEventListener('keydown', (e) => {
+				if (e.key === 'Tab') {
+					e.preventDefault();
+					const start = editor.selectionStart;
+					const end = editor.selectionEnd;
+					editor.value = editor.value.substring(0, start) + '  ' + editor.value.substring(end);
+					editor.selectionStart = editor.selectionEnd = start + 2;
+				}
+			});
+
+			function showOutput(data) {
+				output.style.display = 'block';
+				if (typeof data === 'string') {
+					output.textContent = data;
+				} else {
+					output.innerHTML = '';
+
+					const status = data.status || 'unknown';
+					const badge = document.createElement('span');
+					badge.className = `status-badge status-${status}`;
+					badge.textContent = status;
+					output.appendChild(badge);
+					output.appendChild(document.createTextNode('\n\n'));
+
+					if (data.error) {
+						output.appendChild(document.createTextNode(`Error: ${data.error.message || data.error}\n`));
+					}
+					if (data.output !== undefined && data.output !== null) {
+						output.appendChild(document.createTextNode(`Output:\n${JSON.stringify(data.output, null, 2)}\n`));
+					}
+
+					output.appendChild(document.createTextNode(`\nRaw:\n${JSON.stringify(data, null, 2)}`));
+				}
+			}
+
+			function stopPolling() {
+				if (polling) {
+					clearInterval(polling);
+					polling = null;
+				}
+			}
+
+			async function pollStatus() {
+				if (!currentInstanceId) return;
+				try {
+					const res = await fetch(`/api/status?instanceId=${encodeURIComponent(currentInstanceId)}`);
+					const data = await res.json();
+					showOutput(data);
+
+					if (['complete', 'errored', 'terminated'].includes(data.status)) {
+						stopPolling();
+						pollBtn.textContent = 'Poll Status';
+					}
+				} catch (err) {
+					showOutput(`Poll error: ${err.message}`);
+				}
+			}
+
+			runBtn.addEventListener('click', async () => {
+				const script = editor.value.trim();
+				if (!script) return;
+
+				stopPolling();
+				runBtn.disabled = true;
+				runBtn.textContent = 'Starting...';
+				output.style.display = 'none';
+
+				try {
+					const res = await fetch('/api/run', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ script }),
 					});
+					const data = await res.json();
+
+					if (data.error) {
+						showOutput(`Error: ${data.error}`);
+						return;
+					}
+
+					currentInstanceId = data.instanceId;
+					instanceInfo.innerHTML = `Instance: <code>${currentInstanceId}</code>`;
+					pollBtn.disabled = false;
+					showOutput(data.status);
+
+					// Start auto-polling
+					polling = setInterval(pollStatus, 2000);
+					pollBtn.textContent = 'Polling...';
+				} catch (err) {
+					showOutput(`Request failed: ${err.message}`);
+				} finally {
+					runBtn.disabled = false;
+					runBtn.textContent = 'Run Workflow';
+				}
+			});
+
+			pollBtn.addEventListener('click', () => {
+				if (polling) {
+					stopPolling();
+					pollBtn.textContent = 'Poll Status';
+				} else {
+					pollStatus();
+					polling = setInterval(pollStatus, 2000);
+					pollBtn.textContent = 'Polling...';
+				}
 			});
 		</script>
 	</body>
